@@ -6,6 +6,25 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+### Added
+
+- `Ellipsoid.intersectLine` and `Ellipsoid.intersectRay`: the exact crossing distances of a straight line, or of a half-line, with the ellipsoid, without any sphere approximation. `IEllipsoidIntersection` holds the two distances.
+- `Ellipsoid.toScaledSpace` and `Ellipsoid.fromScaledSpace`: the transform to and from the scaled space where the ellipsoid is the unit sphere.
+
+### Changed
+
+- `Ellipsoid` holds the constants of the `Ellipsoid` class of SpaceXR Core, with their names and formulas, computed once by the constructor. Its getters read them and no longer compute anything.
+- `Ellipsoid.flattening` and `Ellipsoid.inverseFlattening` return the values given at construction, as in SpaceXR Core: `Ellipsoid.WGS84.inverseFlattening` is exactly `298.257223563`. `scaled` and `clone` keep both values unchanged.
+- `GeodeticSystem.ecefToGeodeticRadians` and `ecefToGeodeticDegrees` use the closed-form conversion of SpaceXR Core in place of the iterative conversion of 0.4.0. The statements are those of SpaceXR Core, except the cube root, computed by `Math.cbrt` where SpaceXR Core calls `Math.pow`: the accuracy is the same and the conversion is about a third faster. In the measurements made for this change, one conversion takes about a third of the time of 0.4.0 on WGS84 and on Mars, and about a fifth on an ellipsoid whose axes differ by 10 %.
+- A point too close to the ellipsoid centre is now refused with a `RangeError`, where SpaceXR Core returns `false`: within about 1 % of the semi-major axis on WGS84, 2 % on Mars, and 30 % on an ellipsoid whose axes differ by 10 %. Version 0.4.0 returned wrong values or `NaN` there. A sphere still refuses its centre only.
+- The longitude returned by `ecefToGeodeticRadians` is the value of `Math.atan2(y, x)`, in `[-PI, PI]`, as in SpaceXR Core. Version 0.4.0 reshaped it to `[-PI, PI)`, which cost up to 1.3e-15 rad of rounding (8 nm at the equator of the Earth). A point exactly on the antimeridian with `y = +0` now gives `PI`, or 180 degrees, where 0.4.0 gave `-PI`.
+- `GeodeticSystem.geodeticRadiansToEcef` uses the statements of SpaceXR Core and computes the sine of the latitude once. Its results are the same as in 0.4.0, bit for bit.
+
+### Fixed
+
+- `ecefToGeodeticRadians` near the polar axis: the height returned by 0.4.0 went wrong as the point approached the axis. On WGS84 the error reached 4 micrometres at 1 km from the axis, 4 mm at 1 m, 0.4 m at 1 cm, and 6.5 m between 0.1 mm and 1 mm. The error is now a few nanometres at any distance from the axis.
+- `ecefToGeodeticRadians` on strongly flattened ellipsoids: on an ellipsoid whose axes differ by 10 %, 0.4.0 was wrong by 2.5 cm at 2000 km below the surface and by 0.4 m halfway to the centre. The error is now a few nanometres.
+
 ## [0.4.0] - 2026-10-30
 
 ### Added

@@ -3,7 +3,6 @@ import { Ellipsoid } from "./ellipsoid";
 import type { ICartesian3, IGeodeticCoordinates, ILocalTangentBasis } from "./types";
 
 const POLE_EPSILON = 1e-12;
-const CONVERGENCE_EPSILON = 1e-14;
 const MAX_GEODETIC_ITERATIONS = 10;
 /** Height error, in metres, at which a point of a vertical line is found. */
 const HEIGHT_TOLERANCE = 1e-6;
@@ -56,6 +55,9 @@ export class GeodeticSystem {
     /**
      * Converts geodetic coordinates in radians to ECEF.
      *
+     * The statements are those of `geodeticFloatToCartesianToRef` in SpaceXR
+     * Core, for its ECEF part.
+     *
      * @param latitudeRadians - Geodetic latitude in radians.
      * @param longitudeRadians - Longitude in radians east of the reference meridian.
      * @param height - Ellipsoidal height in metres.
@@ -65,15 +67,21 @@ export class GeodeticSystem {
     public geodeticRadiansToEcef(latitudeRadians: number, longitudeRadians: number, height = 0, target?: ICartesian3): ICartesian3 {
         validateGeodetic(latitudeRadians, longitudeRadians, height);
         const output = cartesianTarget(target);
-        const sineLatitude = Math.sin(latitudeRadians);
-        const cosineLatitude = Math.cos(latitudeRadians);
-        const cosineLongitude = Math.cos(longitudeRadians);
-        const sineLongitude = Math.sin(longitudeRadians);
-        const primeVerticalRadius = this.ellipsoid.primeVerticalRadius(latitudeRadians);
-        const horizontalRadius = (primeVerticalRadius + height) * cosineLatitude;
-        output.x = horizontalRadius * cosineLongitude;
-        output.y = horizontalRadius * sineLongitude;
-        output.z = (primeVerticalRadius * this.ellipsoid.oneMinusSquaredEccentricity + height) * sineLatitude;
+
+        const lambda = latitudeRadians;
+        const phi = longitudeRadians;
+        const alt = height;
+
+        const sin_lambda = Math.sin(lambda);
+        const cos_lambda = Math.cos(lambda);
+        const cos_phi = Math.cos(phi);
+        const sin_phi = Math.sin(phi);
+        const N = this.ellipsoid._a / Math.sqrt(1.0 - this.ellipsoid._ee * sin_lambda * sin_lambda);
+        const tmp = (alt + N) * cos_lambda;
+
+        output.x = tmp * cos_phi;
+        output.y = tmp * sin_phi;
+        output.z = (alt + this.ellipsoid._p1mee * N) * sin_lambda;
         return output;
     }
 
@@ -93,70 +101,102 @@ export class GeodeticSystem {
     /**
      * Converts ECEF coordinates to geodetic coordinates in radians.
      *
-     * Bowring initialization followed by a bounded fixed-point refinement gives
-     * stable results at the equator, at the poles, below the ellipsoid and at
-     * orbital altitudes. The ellipsoid centre is rejected because it has no
-     * unique latitude or longitude.
+     * The statements are those of `cartesianToGeodetic` in SpaceXR Core, with
+     * the angles left in radians and the cube root computed by `Math.cbrt`
+     * instead of `Math.pow`. The conversion has no loop: it solves the
+     * quartic of the problem directly, then applies one Newton-Raphson
+     * correction, with constants the ellipsoid computes once. It holds below
+     * the ellipsoid, at orbital altitudes, on the polar axis and in the
+     * equatorial plane.
+     *
+     * A point too close to the ellipsoid centre has no unique geodetic
+     * latitude and is refused, like the centre itself: SpaceXR Core returns
+     * `false` there, this method throws. The refused zone reaches about 1 % of
+     * the semi-major axis for the Earth and grows with the flattening. A
+     * sphere has no refused zone apart from its centre.
      *
      * @param position - ECEF coordinate in metres.
-     * @param target - Optional mutable output object, used to avoid an allocation.
-     * @returns Geodetic latitude and longitude in radians, with height in metres.
+     * @param target - Optional mutable output object, used to avoid an allocation. It is left untouched when the point is refused.
+     * @returns Geodetic latitude and longitude in radians, with height in metres. The longitude is the value of
+     *     `Math.atan2(y, x)`, in the interval `[-PI, PI]`.
+     * @throws RangeError When a coordinate is not finite, or when the point is too close to the ellipsoid centre.
      */
     public ecefToGeodeticRadians(position: ICartesian3, target?: IGeodeticCoordinates): IGeodeticCoordinates {
         validateCartesian(position);
+        // On a sphere `_hmin` is 0 and the test below lets the centre through: refuse the centre here, for every ellipsoid.
+        if (position.x === 0 && position.y === 0 && position.z === 0) {
+            throw new RangeError("The ellipsoid centre has no unique geodetic coordinate.");
+        }
+
+        const x = position.x;
+        const y = position.y;
+        const z = position.z;
+        const ww = x * x + y * y;
+        const m = ww * this.ellipsoid._invaa;
+        const n = z * z * this.ellipsoid._p1meedaa;
+        const mpn = m + n;
+        const p = Ellipsoid.inv6 * (mpn - this.ellipsoid._ll4);
+        const G = m * n * this.ellipsoid._ll;
+        const H = 2 * p * p * p + G;
+
+        if (H < this.ellipsoid._hmin) {
+            throw new RangeError("The point is too close to the ellipsoid centre to have a unique geodetic coordinate.");
+        }
+
+        // SpaceXR Core writes this cube root as `Math.pow(..., Ellipsoid.inv3)`.
+        const C = Math.cbrt(H + G + 2 * Math.sqrt(H * G)) * Ellipsoid.invcbrt2;
+
+        const i = -this.ellipsoid._ll - 0.5 * mpn;
+        const P = p * p;
+        const beta = Ellipsoid.inv3 * i - C - P / C;
+        const k = this.ellipsoid._ll * (this.ellipsoid._ll - mpn);
+
+        // left part of t
+        const t1 = beta * beta - k;
+        const t2 = Math.sqrt(t1);
+        const t3 = t2 - 0.5 * (beta + i);
+        const t4 = Math.sqrt(t3);
+
+        // right part of t
+        let t5 = 0.5 * (beta - i);
+        t5 = Math.abs(t5); // numeric turbulence fix near +-45.3 deg
+        const t6 = Math.sqrt(t5);
+        const t7 = m < n ? t6 : -t6;
+
+        const t = t4 + t7;
+
+        // Newton-Raphson correction
+        const j = this.ellipsoid._l * (m - n);
+        const g = 2 * j;
+        const tt = t * t;
+        const ttt = tt * t;
+        const tttt = tt * tt;
+        const F = tttt + 2 * i * tt + g * t + k;
+        const dFdt = 4 * ttt + 4 * i * t + g;
+        const dt = -F / dFdt;
+
+        // latitude in radians
+        const u = t + dt + this.ellipsoid._l;
+        const v = t + dt - this.ellipsoid._l;
+        const w = Math.sqrt(ww);
+        const zu = z * u;
+        const wv = w * v;
+        const lat = Math.atan2(zu, wv);
+
+        // altitude
+        const invuv = 1 / (u * v);
+        const dw = w - wv * invuv;
+        const dz = z - zu * this.ellipsoid._p1mee * invuv;
+        const da = Math.sqrt(dw * dw + dz * dz);
+        const alt = u < 1 ? -da : da;
+
+        // longitude in radians
+        const lon = Math.atan2(y, x);
+
         const output = geodeticTarget(target);
-        const { x, y, z } = position;
-        const distanceFromAxis = Math.hypot(x, y);
-        if (distanceFromAxis < POLE_EPSILON) {
-            if (Math.abs(z) < POLE_EPSILON) throw new RangeError("The ellipsoid centre has no unique geodetic coordinate.");
-            output.latitude = z > 0 ? Math.PI / 2 : -Math.PI / 2;
-            output.longitude = 0;
-            output.height = Math.abs(z) - this.ellipsoid.semiMinorAxis;
-            return output;
-        }
-
-        const major = this.ellipsoid.semiMajorAxis;
-        const minor = this.ellipsoid.semiMinorAxis;
-        const eccentricitySquared = this.ellipsoid.squaredEccentricity;
-        const secondEccentricitySquared = this.ellipsoid.secondSquaredEccentricity;
-        const longitude = Math.atan2(y, x);
-        const bowringAngle = Math.atan2(z * major, distanceFromAxis * minor);
-        const sineBowring = Math.sin(bowringAngle);
-        const cosineBowring = Math.cos(bowringAngle);
-        let latitude = Math.atan2(
-            z + secondEccentricitySquared * minor * sineBowring ** 3,
-            distanceFromAxis - eccentricitySquared * major * cosineBowring ** 3,
-        );
-
-        let height = 0;
-        for (let iteration = 0; iteration < MAX_GEODETIC_ITERATIONS; iteration++) {
-            const sineLatitude = Math.sin(latitude);
-            const cosineLatitude = Math.cos(latitude);
-            const primeVerticalRadius = this.ellipsoid.primeVerticalRadius(latitude);
-            height =
-                Math.abs(cosineLatitude) > 1e-10
-                    ? distanceFromAxis / cosineLatitude - primeVerticalRadius
-                    : z / sineLatitude - primeVerticalRadius * this.ellipsoid.oneMinusSquaredEccentricity;
-            const denominator = 1 - (eccentricitySquared * primeVerticalRadius) / (primeVerticalRadius + height);
-            const nextLatitude = Math.atan2(z, distanceFromAxis * denominator);
-            if (Math.abs(nextLatitude - latitude) <= CONVERGENCE_EPSILON) {
-                latitude = nextLatitude;
-                break;
-            }
-            latitude = nextLatitude;
-        }
-
-        const sineLatitude = Math.sin(latitude);
-        const cosineLatitude = Math.cos(latitude);
-        const primeVerticalRadius = this.ellipsoid.primeVerticalRadius(latitude);
-        height =
-            Math.abs(cosineLatitude) > 1e-10
-                ? distanceFromAxis / cosineLatitude - primeVerticalRadius
-                : z / sineLatitude - primeVerticalRadius * this.ellipsoid.oneMinusSquaredEccentricity;
-
-        output.latitude = latitude;
-        output.longitude = normalizeLongitudeRadians(longitude);
-        output.height = height;
+        output.latitude = lat;
+        output.longitude = lon;
+        output.height = alt;
         return output;
     }
 
