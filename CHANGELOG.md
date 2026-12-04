@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
 ### Added
 
 - `Ellipsoid.intersectLine` and `Ellipsoid.intersectRay`: the exact crossing distances of a straight line, or of a half-line, with the ellipsoid, without any sphere approximation. `IEllipsoidIntersection` holds the two distances.
