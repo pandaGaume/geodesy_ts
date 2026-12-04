@@ -62,6 +62,138 @@ describe("GeodeticSystem", () => {
     });
 });
 
+describe("GeodeticSystem closed-form ECEF to geodetic conversion", () => {
+    const bodies = [
+        Ellipsoid.WGS84,
+        Ellipsoid.fromAxes("Mars 2000", 3396190, 3376200),
+        Ellipsoid.fromAxes("Flattened", 6378137, 6378137 * 0.9),
+        Ellipsoid.sphere("Moon", 1737400),
+    ];
+
+    /** Deterministic pseudo-random numbers in `[0, 1)`. */
+    function createRandom(seed: number): () => number {
+        let state = seed;
+        return () => {
+            state = (state * 1664525 + 1013904223) >>> 0;
+            return state / 4294967296;
+        };
+    }
+
+    /** Height tolerance in metres: the rounding of an ECEF coordinate of that size, with a margin. */
+    function heightTolerance(ellipsoid: Ellipsoid, height: number): number {
+        return 1e-14 * (ellipsoid.semiMajorAxis + Math.abs(height));
+    }
+
+    it("round trips from deep below the surface to the distance of the Sun", () => {
+        for (const ellipsoid of bodies) {
+            const system = new GeodeticSystem(ellipsoid);
+            const random = createRandom(7);
+            const deepest = ellipsoid.semiMinorAxis > 3e6 ? -2e6 : -1e6;
+            for (const height of [deepest, -5000, 0, 8848, 1e5, 4e5, 3.6e7, 3.84e8, 1.5e11]) {
+                for (let sample = 0; sample < 200; sample++) {
+                    const latitude = Math.asin(2 * random() - 1);
+                    const longitude = (random() - 0.5) * 2 * Math.PI;
+                    const roundTrip = system.ecefToGeodeticRadians(system.geodeticRadiansToEcef(latitude, longitude, height));
+                    expect(Math.abs(roundTrip.latitude - latitude)).toBeLessThan(2e-15);
+                    expect(Math.abs(roundTrip.longitude - longitude)).toBeLessThan(2e-15);
+                    expect(Math.abs(roundTrip.height - height)).toBeLessThan(heightTolerance(ellipsoid, height));
+                }
+            }
+        }
+    });
+
+    it("stays accurate next to the polar axis", () => {
+        for (const ellipsoid of bodies) {
+            const system = new GeodeticSystem(ellipsoid);
+            const pole = ellipsoid.semiMinorAxis;
+            // One millimetre from the axis, 10 km above a pole: the height differs from 10 km by less than a picometre.
+            for (const position of [
+                { x: 1e-3, y: 0, z: pole + 1e4 },
+                { x: 0, y: -1e-3, z: -(pole + 1e4) },
+            ]) {
+                const geodetic = system.ecefToGeodeticRadians(position);
+                expect(Math.abs(geodetic.height - 1e4)).toBeLessThan(1e-7);
+                expect(Math.abs(geodetic.latitude)).toBeGreaterThan(Math.PI / 2 - 1e-9);
+                expect(Math.abs(geodetic.latitude)).toBeLessThan(Math.PI / 2);
+            }
+        }
+    });
+
+    it("handles the polar axis and the equatorial plane themselves", () => {
+        for (const ellipsoid of bodies) {
+            const system = new GeodeticSystem(ellipsoid);
+            for (const height of [-1e5, -1, 0, 1, 8848, 4e5, 3.6e7]) {
+                for (const side of [1, -1]) {
+                    const onAxis = system.ecefToGeodeticRadians({ x: 0, y: 0, z: side * (ellipsoid.semiMinorAxis + height) });
+                    expect(onAxis.latitude).toBe((side * Math.PI) / 2);
+                    expect(onAxis.longitude).toBe(0);
+                    expect(Math.abs(onAxis.height - height)).toBeLessThan(heightTolerance(ellipsoid, height));
+                }
+                const inPlane = system.ecefToGeodeticRadians({ x: 0, y: -(ellipsoid.semiMajorAxis + height), z: 0 });
+                expect(inPlane.latitude).toBe(0);
+                expect(inPlane.longitude).toBe(-Math.PI / 2);
+                expect(Math.abs(inPlane.height - height)).toBeLessThan(heightTolerance(ellipsoid, height));
+            }
+        }
+    });
+
+    it("returns the longitude of atan2, in the interval [-PI, PI]", () => {
+        const system = GeodeticSystem.WGS84;
+        const a = Ellipsoid.WGS84.semiMajorAxis;
+        for (const [x, y] of [
+            [a, 0],
+            [0, a],
+            [-a, 0],
+            [-a, -0],
+            [0, -a],
+            [0.3 * a, -0.9 * a],
+        ] as const) {
+            expect(system.ecefToGeodeticRadians({ x, y, z: 1000 }).longitude).toBe(Math.atan2(y, x));
+        }
+        expect(system.ecefToGeodeticDegrees({ x: -a, y: 0, z: 0 }).longitude).toBe(180);
+        expect(system.ecefToGeodeticDegrees({ x: -a, y: -0, z: 0 }).longitude).toBe(-180);
+    });
+
+    it("refuses points too close to the centre and leaves the target untouched", () => {
+        const system = GeodeticSystem.WGS84;
+        const target = { latitude: 1, longitude: 2, height: 3 };
+        for (const position of [
+            { x: 0, y: 0, z: 0 },
+            { x: 1000, y: 0, z: 0 },
+            { x: 0, y: 0, z: 50000 },
+            { x: 20000, y: -20000, z: 20000 },
+            { x: Number.NaN, y: 0, z: 0 },
+        ]) {
+            expect(() => system.ecefToGeodeticRadians(position, target)).toThrow(RangeError);
+        }
+        expect(target).toEqual({ latitude: 1, longitude: 2, height: 3 });
+
+        // At 3 % of the semi-major axis from the centre, the point is outside the refused zone of the Earth.
+        const radius = 0.03 * Ellipsoid.WGS84.semiMajorAxis;
+        const position = { x: 0.6 * radius, y: 0, z: 0.8 * radius };
+        const geodetic = system.ecefToGeodeticRadians(position);
+        const back = system.geodeticRadiansToEcef(geodetic.latitude, geodetic.longitude, geodetic.height);
+        expect(Math.hypot(back.x - position.x, back.y - position.y, back.z - position.z)).toBeLessThan(1e-7);
+    });
+
+    it("refuses only the centre of a sphere", () => {
+        const system = new GeodeticSystem(Ellipsoid.sphere("Moon", 1737400));
+        expect(() => system.ecefToGeodeticRadians({ x: 0, y: 0, z: 0 })).toThrow(RangeError);
+        expect(system.ecefToGeodeticRadians({ x: 0, y: 1, z: 0 })).toEqual({ latitude: 0, longitude: Math.PI / 2, height: -1737399 });
+        expect(system.ecefToGeodeticRadians({ x: 0, y: 0, z: 1 })).toEqual({ latitude: Math.PI / 2, longitude: 0, height: -1737399 });
+    });
+
+    it("writes into a caller-supplied target", () => {
+        const system = GeodeticSystem.WGS84;
+        const target = { latitude: 0, longitude: 0, height: 0 };
+        const ecef = system.geodeticDegreesToEcef(48.8566, 2.3522, 35);
+        expect(system.ecefToGeodeticDegrees(ecef, target)).toBe(target);
+        expect(target.latitude).toBeCloseTo(48.8566, 12);
+        expect(target.longitude).toBeCloseTo(2.3522, 12);
+        expect(target.height).toBeCloseTo(35, 7);
+    });
+});
+
 describe("LocalTangentPlane", () => {
     it("uses conventional ENU and NED axes at latitude and longitude zero", () => {
         const frame = GeodeticSystem.WGS84.createLocalTangentPlaneDegrees(0, 0, 0);

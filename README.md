@@ -62,6 +62,22 @@ const moon = Ellipsoid.sphere("Moon", 1737400);
 
 Included reference ellipsoids are WGS84, GRS80, GRS67, ANS, WGS72, Clarke 1858 and Clarke 1880. Applications can create additional oblate ellipsoids from axes, flattening or inverse flattening.
 
+### Lines, rays and scaled space
+
+An ellipsoid intersects a straight line or a half-line exactly, without replacing the body by a sphere:
+
+```ts
+const origin = { x: 7000000, y: 0, z: 0 }; // ECEF metres
+const direction = { x: -1, y: 0, z: 0 }; // unit vector, ECEF axes
+
+const line = earth.intersectLine(origin, direction); // { near, far }, signed distances in metres
+const ray = earth.intersectRay(origin, direction); // forward part inside the ellipsoid, or undefined
+```
+
+Distances are counted from the origin in multiples of the direction length, so they are metres when the direction is a unit vector. `intersectLine` returns both crossings of the infinite line, a negative distance lying behind the origin. `intersectRay` keeps the part of the half-line inside the ellipsoid, with `near` equal to 0 when the origin is inside. Both return `undefined` on a miss and accept an optional mutable target. A call costs one division and one square root, and a half-line that starts outside the ellipsoid and moves away from it is rejected before either.
+
+`toScaledSpace` divides X and Y by the semi-major axis and Z by the semi-minor axis. In that space the ellipsoid is the unit sphere and straight lines stay straight, which turns visibility and horizon tests into short exact computations. `fromScaledSpace` is the inverse. The transform preserves neither lengths nor angles: the norm of a scaled position is not a height.
+
 ## Geodetic to ECEF
 
 ```ts
@@ -89,6 +105,8 @@ system.geodeticRadiansToEcef(latitude, longitude, height, target);
 ```
 
 This avoids temporary allocations during traversal, camera updates and terrain generation.
+
+The conversion from ECEF to geodetic coordinates is solved in closed form, without iteration: it is the conversion of SpaceXR Core. It holds below the ellipsoid, at any distance above it, on the polar axis and in the equatorial plane. A point too close to the centre of the ellipsoid has no unique geodetic latitude, and the methods throw a `RangeError` there: within about 1 % of the semi-major axis for the Earth, further out for a more flattened body, and only at the centre itself for a sphere. The longitude is the value of `Math.atan2(y, x)`, between `-PI` and `PI`.
 
 ## Local ENU and NED frames
 

@@ -15,6 +15,20 @@ export interface ICartesian3 {
 }
 
 /**
+ * Mutable pair of signed distances at which a straight line crosses an ellipsoid.
+ *
+ * Distances are counted from the origin of the line along its direction, in
+ * multiples of the direction length: metres when the direction is a unit
+ * vector. A negative distance lies behind the origin.
+ */
+export interface IEllipsoidIntersection {
+    /** Distance of the first crossing along the direction. */
+    near: number;
+    /** Distance of the second crossing along the direction. It is never smaller than `near`. */
+    far: number;
+}
+
+/**
  * Mutable geodetic coordinate on a reference ellipsoid.
  *
  * The angular unit is determined by the method returning or accepting the
