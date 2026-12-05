@@ -6,6 +6,16 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+### Changed
+
+- `GeodeticSystem.ecefToGeodeticRadians` and `ecefToGeodeticDegrees` now answer in the zone where the closed form of SpaceXR Core gives no answer and where 0.5.0 threw a `RangeError`. There they take a fallback path, an iterative search of the closest point of the ellipsoid. Outside that zone the closed form is unchanged: its results are the same as in 0.5.0, bit for bit, and it takes the same time.
+- A `RangeError` is now thrown only for the points that have no unique geodetic latitude: the ellipsoid centre, and the points of the equatorial plane closer than `e^2 a` to the polar axis (42.7 km for the Earth), for which one point of each hemisphere of the ellipsoid is equally close. A sphere still refuses its centre only.
+- In the measurements made for this change, against a computation with 80 significant digits on nine ellipsoids of the size of the Earth or smaller, from WGS84 to an axis ratio of 0.2, the fallback path is as accurate as the closed form: the height is within 4 nanometres from below the surface to 400 km above it, and within 15 nanometres anywhere in the zone. The latitude is within 5e-15 rad, except next to the equatorial disc that has no unique latitude, where the closest point is the most sensitive to the position: 3e-13 rad within 100 m of the disc, and 2e-9 rad at its edge. Everywhere, the forward conversion of the answer falls within 15 nanometres of the point. One conversion by the fallback path took 84 to 133 ns, where the closed form took 88 to 109 ns.
+
+### Fixed
+
+- The zone where 0.5.0 refused a point was larger than its documentation said. With `a` and `b` the semi-axes and `e` the eccentricity, it reaches `2 e^2 a` from the centre in the equatorial plane and `2 e^2 a^2 / b` on the polar axis: 38 % and 42 % of the semi-major axis on an ellipsoid whose axes differ by 10 %, where the documentation said 30 %. On an ellipsoid whose axis ratio `b / a` is 0.8165 or less, the zone includes the poles and the space above them, so 0.5.0 refused points on the ground and in the atmosphere of such a body: up to 1272 km above the poles for semi-axes of 6378137 m and 5000000 m. Every one of these points is now converted.
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
