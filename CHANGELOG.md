@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-05
+
 ### Changed
 
 - `GeodeticSystem.ecefToGeodeticRadians` and `ecefToGeodeticDegrees` now answer in the zone where the closed form of SpaceXR Core gives no answer and where 0.5.0 threw a `RangeError`. There they take a fallback path, an iterative search of the closest point of the ellipsoid. Outside that zone the closed form is unchanged: its results are the same as in 0.5.0, bit for bit, and it takes the same time.
