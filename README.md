@@ -106,7 +106,11 @@ system.geodeticRadiansToEcef(latitude, longitude, height, target);
 
 This avoids temporary allocations during traversal, camera updates and terrain generation.
 
-The conversion from ECEF to geodetic coordinates is solved in closed form, without iteration: it is the conversion of SpaceXR Core. It holds below the ellipsoid, at any distance above it, on the polar axis and in the equatorial plane. A point too close to the centre of the ellipsoid has no unique geodetic latitude, and the methods throw a `RangeError` there: within about 1 % of the semi-major axis for the Earth, further out for a more flattened body, and only at the centre itself for a sphere. The longitude is the value of `Math.atan2(y, x)`, between `-PI` and `PI`.
+The conversion from ECEF to geodetic coordinates is solved in closed form, without iteration: it is the conversion of SpaceXR Core. It holds below the ellipsoid, at any distance above it, on the polar axis and in the equatorial plane. The longitude is the value of `Math.atan2(y, x)`, between `-PI` and `PI`.
+
+SpaceXR Core gives no answer in a zone around the centre of the ellipsoid. With `a` and `b` the semi-axes and `e` the eccentricity, that zone reaches `2 e^2 a` from the centre in the equatorial plane and `2 e^2 a^2 / b` on the polar axis: 85 km for the Earth, 42 % of the semi-major axis for an ellipsoid whose axes differ by 10 %, and beyond the poles of an ellipsoid whose axis ratio `b / a` is 0.8165 or less. In that zone the methods take a fallback path, an iterative search of the closest point of the ellipsoid, as accurate as the closed form and of similar cost.
+
+Only the points that have no unique geodetic latitude throw a `RangeError`: the centre of the ellipsoid, and the points of the equatorial plane closer than `e^2 a` to the polar axis (42.7 km for the Earth), for which one point of each hemisphere of the ellipsoid is equally close. A sphere refuses its centre only.
 
 ## Local ENU and NED frames
 

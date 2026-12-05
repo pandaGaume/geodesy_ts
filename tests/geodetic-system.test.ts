@@ -154,26 +154,21 @@ describe("GeodeticSystem closed-form ECEF to geodetic conversion", () => {
         expect(system.ecefToGeodeticDegrees({ x: -a, y: -0, z: 0 }).longitude).toBe(-180);
     });
 
-    it("refuses points too close to the centre and leaves the target untouched", () => {
+    it("refuses the centre and the equatorial disc where the latitude is not unique, and leaves the target untouched", () => {
         const system = GeodeticSystem.WGS84;
+        // Radius of the disc of the equatorial plane where one point of each hemisphere is equally close: e^2 a, about 42.7 km.
+        const disc = Ellipsoid.WGS84.squaredEccentricity * Ellipsoid.WGS84.semiMajorAxis;
         const target = { latitude: 1, longitude: 2, height: 3 };
         for (const position of [
             { x: 0, y: 0, z: 0 },
             { x: 1000, y: 0, z: 0 },
-            { x: 0, y: 0, z: 50000 },
-            { x: 20000, y: -20000, z: 20000 },
+            { x: 0, y: -30000, z: -0 },
+            { x: 0.999 * disc, y: 0, z: 0 },
             { x: Number.NaN, y: 0, z: 0 },
         ]) {
             expect(() => system.ecefToGeodeticRadians(position, target)).toThrow(RangeError);
         }
         expect(target).toEqual({ latitude: 1, longitude: 2, height: 3 });
-
-        // At 3 % of the semi-major axis from the centre, the point is outside the refused zone of the Earth.
-        const radius = 0.03 * Ellipsoid.WGS84.semiMajorAxis;
-        const position = { x: 0.6 * radius, y: 0, z: 0.8 * radius };
-        const geodetic = system.ecefToGeodeticRadians(position);
-        const back = system.geodeticRadiansToEcef(geodetic.latitude, geodetic.longitude, geodetic.height);
-        expect(Math.hypot(back.x - position.x, back.y - position.y, back.z - position.z)).toBeLessThan(1e-7);
     });
 
     it("refuses only the centre of a sphere", () => {
@@ -191,6 +186,166 @@ describe("GeodeticSystem closed-form ECEF to geodetic conversion", () => {
         expect(target.latitude).toBeCloseTo(48.8566, 12);
         expect(target.longitude).toBeCloseTo(2.3522, 12);
         expect(target.height).toBeCloseTo(35, 7);
+    });
+});
+
+describe("GeodeticSystem ECEF to geodetic conversion where the closed form gives no answer", () => {
+    const laboratory = Ellipsoid.fromAxes("Axis ratio 0.784", 6378137, 5000000);
+    const half = Ellipsoid.fromAxes("Axis ratio 0.5", 6378137, 6378137 * 0.5);
+    const fifth = Ellipsoid.fromAxes("Axis ratio 0.2", 6378137, 6378137 * 0.2);
+
+    /** True where the closed form of SpaceXR Core gives no answer: its test `H < _hmin`, on the constants of the ellipsoid. */
+    function takesFallback(ellipsoid: Ellipsoid, position: { x: number; y: number; z: number }): boolean {
+        const m = (position.x * position.x + position.y * position.y) * ellipsoid._invaa;
+        const n = position.z * position.z * ellipsoid._p1meedaa;
+        const p = Ellipsoid.inv6 * (m + n - ellipsoid._ll4);
+        return 2 * p * p * p + m * n * ellipsoid._ll < ellipsoid._hmin;
+    }
+
+    /** Distance in metres between a position and the forward conversion of its geodetic coordinates. */
+    function roundTripDistance(system: GeodeticSystem, position: { x: number; y: number; z: number }): number {
+        const geodetic = system.ecefToGeodeticRadians(position);
+        const back = system.geodeticRadiansToEcef(geodetic.latitude, geodetic.longitude, geodetic.height);
+        return Math.hypot(back.x - position.x, back.y - position.y, back.z - position.z);
+    }
+
+    it("matches values computed with 80 significant digits", () => {
+        // Latitude in radians and height in metres of the closest point of the ellipsoid, from an independent
+        // computation with 80 significant digits, rounded to the nearest double.
+        const cases: [Ellipsoid, number, number, number, number, number][] = [
+            [Ellipsoid.WGS84, 20000, -20000, 20000, 1.1207877012866145, -6330492.079302185],
+            [Ellipsoid.WGS84, 30000, 0, 1e-9, 0.7934103758639514, -6346239.741471598],
+            [Ellipsoid.WGS84, 1, 2, 3, 1.5707441362496515, -6356749.314186829],
+            [laboratory, 300000, 400000, 5100000, 1.5100936046425686, 115171.70617141345],
+            [laboratory, 1000000, 0, 4900000, 1.4463947475364183, -37869.7915893066],
+            [half, 6000000, 0, 1000000, 0.5970743005926321, -46898.11843337724],
+            [half, 3000000, -4000000, 2500000, 1.0557631928051483, 446543.54086534237],
+        ];
+        for (const [ellipsoid, x, y, z, latitude, height] of cases) {
+            const position = { x, y, z };
+            expect(takesFallback(ellipsoid, position)).toBe(true);
+            const geodetic = new GeodeticSystem(ellipsoid).ecefToGeodeticRadians(position);
+            expect(Math.abs(geodetic.latitude - latitude)).toBeLessThan(1e-14);
+            expect(geodetic.longitude).toBe(Math.atan2(y, x));
+            expect(Math.abs(geodetic.height - height)).toBeLessThan(1e-7);
+        }
+    });
+
+    it("serves the poles of strongly flattened ellipsoids, on the ground and above", () => {
+        for (const ellipsoid of [laboratory, half, fifth]) {
+            const system = new GeodeticSystem(ellipsoid);
+            for (const height of [0, 1, 1000, 1e5, 1e6]) {
+                for (const side of [1, -1]) {
+                    const pole = { x: 0, y: 0, z: side * (ellipsoid.semiMinorAxis + height) };
+                    expect(takesFallback(ellipsoid, pole)).toBe(true);
+                    const onAxis = system.ecefToGeodeticRadians(pole);
+                    expect(onAxis.latitude).toBe((side * Math.PI) / 2);
+                    expect(onAxis.longitude).toBe(0);
+                    expect(Math.abs(onAxis.height - height)).toBeLessThan(1e-8);
+
+                    for (const latitude of [(side * Math.PI) / 2, side * 1.5, side * 1.45]) {
+                        const roundTrip = system.ecefToGeodeticRadians(system.geodeticRadiansToEcef(latitude, 0.4, height));
+                        expect(Math.abs(roundTrip.latitude - latitude)).toBeLessThan(2e-15);
+                        expect(Math.abs(roundTrip.height - height)).toBeLessThan(1e-7);
+                    }
+                }
+            }
+        }
+    });
+
+    it("round trips at any latitude on strongly flattened ellipsoids, from the ground to orbital altitudes", () => {
+        for (const ellipsoid of [laboratory, half, fifth]) {
+            const system = new GeodeticSystem(ellipsoid);
+            let state = 11;
+            const random = (): number => {
+                state = (state * 1664525 + 1013904223) >>> 0;
+                return state / 4294967296;
+            };
+            for (const height of [0, 8848, 1e5, 4e5, 3.6e7]) {
+                for (let sample = 0; sample < 200; sample++) {
+                    const latitude = Math.asin(2 * random() - 1);
+                    const longitude = (random() - 0.5) * 2 * Math.PI;
+                    const roundTrip = system.ecefToGeodeticRadians(system.geodeticRadiansToEcef(latitude, longitude, height));
+                    // The meridian of a strongly flattened ellipsoid curves sharply at the equator: the latitude is
+                    // more sensitive there to the rounding of the ECEF coordinates.
+                    expect(Math.abs(roundTrip.latitude - latitude)).toBeLessThan(1e-13);
+                    expect(Math.abs(roundTrip.longitude - longitude)).toBeLessThan(2e-15);
+                    expect(Math.abs(roundTrip.height - height)).toBeLessThan(1e-14 * (ellipsoid.semiMajorAxis + height));
+                }
+            }
+        }
+    });
+
+    it("continues the closed form across the edge of its zone", () => {
+        for (const ellipsoid of [Ellipsoid.WGS84, Ellipsoid.fromAxes("Mars 2000", 3396190, 3376200), laboratory]) {
+            const system = new GeodeticSystem(ellipsoid);
+            for (const [cosine, sine] of [
+                [0.6, 0.8],
+                [0.999, Math.sqrt(1 - 0.999 * 0.999)],
+                [0, 1],
+                [1, 0],
+            ] as const) {
+                // Bisection on the distance to the centre, along one direction of the meridian plane, for the edge of the zone.
+                let inside = 0.001 * ellipsoid.semiMajorAxis;
+                let outside = 4 * ellipsoid.semiMajorAxis;
+                expect(takesFallback(ellipsoid, { x: inside * cosine, y: 0, z: inside * sine })).toBe(true);
+                expect(takesFallback(ellipsoid, { x: outside * cosine, y: 0, z: outside * sine })).toBe(false);
+                for (let step = 0; step < 60; step++) {
+                    const middle = 0.5 * (inside + outside);
+                    if (takesFallback(ellipsoid, { x: middle * cosine, y: 0, z: middle * sine })) inside = middle;
+                    else outside = middle;
+                }
+                const below = system.ecefToGeodeticRadians({ x: inside * cosine, y: 0, z: inside * sine });
+                const above = system.ecefToGeodeticRadians({ x: outside * cosine, y: 0, z: outside * sine });
+                expect(Math.abs(above.height - below.height)).toBeLessThan(1e-7);
+                expect(Math.abs(above.latitude - below.latitude)).toBeLessThan(1e-13);
+                expect(roundTripDistance(system, { x: inside * cosine, y: 0, z: inside * sine })).toBeLessThan(1e-7);
+                expect(roundTripDistance(system, { x: outside * cosine, y: 0, z: outside * sine })).toBeLessThan(1e-7);
+            }
+        }
+    });
+
+    it("answers around the equatorial disc where the latitude is not unique", () => {
+        for (const ellipsoid of [Ellipsoid.WGS84, laboratory]) {
+            const system = new GeodeticSystem(ellipsoid);
+            const a = ellipsoid.semiMajorAxis;
+            const disc = ellipsoid.squaredEccentricity * a;
+
+            // In the equatorial plane, beyond the disc: the closest point is the equator.
+            const inPlane = system.ecefToGeodeticRadians({ x: 0, y: 1.5 * disc, z: 0 });
+            expect(takesFallback(ellipsoid, { x: 0, y: 1.5 * disc, z: 0 })).toBe(true);
+            expect(inPlane).toEqual({ latitude: 0, longitude: Math.PI / 2, height: 1.5 * disc - a });
+
+            // Just above and just below the disc: one answer in each hemisphere, mirror images of each other.
+            for (const distance of [100, 1e-6, 1e-300]) {
+                const north = system.ecefToGeodeticRadians({ x: 0.5 * disc, y: 0, z: distance });
+                const south = system.ecefToGeodeticRadians({ x: 0.5 * disc, y: 0, z: -distance });
+                expect(north.latitude).toBeGreaterThan(0.1);
+                expect(south.latitude).toBe(-north.latitude);
+                expect(south.height).toBe(north.height);
+                expect(roundTripDistance(system, { x: 0.5 * disc, y: 0, z: distance })).toBeLessThan(1e-7);
+            }
+
+            // Next to the edge of the disc, where the loop takes the most iterations.
+            for (const offset of [-1e-9, -1e-15, 0, 1e-15, 1e-9]) {
+                for (const distance of [1e-12, 1e-3, 1]) {
+                    const position = { x: disc * (1 + offset), y: 0, z: distance };
+                    const geodetic = system.ecefToGeodeticRadians(position);
+                    expect(geodetic.latitude).toBeGreaterThan(0);
+                    expect(geodetic.height).toBeLessThan(0);
+                    expect(roundTripDistance(system, position)).toBeLessThan(1e-7);
+                }
+            }
+        }
+    });
+
+    it("writes into a caller-supplied target", () => {
+        const system = GeodeticSystem.WGS84;
+        const target = { latitude: 0, longitude: 0, height: 0 };
+        const position = { x: 0, y: 0, z: 50000 };
+        expect(takesFallback(Ellipsoid.WGS84, position)).toBe(true);
+        expect(system.ecefToGeodeticDegrees(position, target)).toBe(target);
+        expect(target).toEqual({ latitude: 90, longitude: 0, height: 50000 - Ellipsoid.WGS84.semiMinorAxis });
     });
 });
 

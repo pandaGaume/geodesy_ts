@@ -109,17 +109,26 @@ export class GeodeticSystem {
      * the ellipsoid, at orbital altitudes, on the polar axis and in the
      * equatorial plane.
      *
-     * A point too close to the ellipsoid centre has no unique geodetic
-     * latitude and is refused, like the centre itself: SpaceXR Core returns
-     * `false` there, this method throws. The refused zone reaches about 1 % of
-     * the semi-major axis for the Earth and grows with the flattening. A
-     * sphere has no refused zone apart from its centre.
+     * SpaceXR Core gives no answer in a zone around the ellipsoid centre,
+     * where its test `H < _hmin` holds and it returns `false`. With `a` and
+     * `b` the semi-axes and `e` the eccentricity, that zone reaches `2 e^2 a`
+     * from the centre in the equatorial plane and `2 e^2 a^2 / b` on the polar
+     * axis: 85 km for the Earth, and beyond the poles of an ellipsoid whose
+     * axis ratio `b / a` is 0.8165 or less. In that zone this method takes a
+     * fallback path, which is an addition of this package: an iterative
+     * search of the closest point of the ellipsoid, as accurate as the closed
+     * form and of similar cost.
+     *
+     * Two kinds of points have no unique geodetic latitude and are refused:
+     * the ellipsoid centre, and the points of the equatorial plane closer
+     * than `e^2 a` to the polar axis, for which one point of each hemisphere
+     * of the ellipsoid is equally close. A sphere refuses its centre only.
      *
      * @param position - ECEF coordinate in metres.
      * @param target - Optional mutable output object, used to avoid an allocation. It is left untouched when the point is refused.
      * @returns Geodetic latitude and longitude in radians, with height in metres. The longitude is the value of
      *     `Math.atan2(y, x)`, in the interval `[-PI, PI]`.
-     * @throws RangeError When a coordinate is not finite, or when the point is too close to the ellipsoid centre.
+     * @throws RangeError When a coordinate is not finite, or when the point has no unique geodetic latitude.
      */
     public ecefToGeodeticRadians(position: ICartesian3, target?: IGeodeticCoordinates): IGeodeticCoordinates {
         validateCartesian(position);
@@ -140,7 +149,8 @@ export class GeodeticSystem {
         const H = 2 * p * p * p + G;
 
         if (H < this.ellipsoid._hmin) {
-            throw new RangeError("The point is too close to the ellipsoid centre to have a unique geodetic coordinate.");
+            // SpaceXR Core returns `false` here. This package answers by its fallback path.
+            return this.ecefToGeodeticRadiansByClosestPoint(x, y, z, ww, target);
         }
 
         // SpaceXR Core writes this cube root as `Math.pow(..., Ellipsoid.inv3)`.
@@ -189,6 +199,91 @@ export class GeodeticSystem {
         const dz = z - zu * this.ellipsoid._p1mee * invuv;
         const da = Math.sqrt(dw * dw + dz * dz);
         const alt = u < 1 ? -da : da;
+
+        // longitude in radians
+        const lon = Math.atan2(y, x);
+
+        const output = geodeticTarget(target);
+        output.latitude = lat;
+        output.longitude = lon;
+        output.height = alt;
+        return output;
+    }
+
+    /**
+     * Fallback path of {@link GeodeticSystem.ecefToGeodeticRadians}, for the
+     * points its closed form does not serve. It is an addition of this
+     * package, absent from SpaceXR Core.
+     *
+     * With `w` the distance to the polar axis, `A = a w`, `B = b |z|` and
+     * `D = a^2 - b^2`, the point of the meridian ellipse closest to `(w, z)`
+     * is `(a^2 w / (s + D), b^2 z / s)`, where `s` is the only positive root
+     * of `(A / (s + D))^2 + (B / s)^2 = 1`. The loop is Newton's method on
+     * `1 / sqrt(left side) - 1`, a concave and increasing function of `s`:
+     * started at `max(B, A - D)`, which is never beyond the root, every
+     * iterate moves towards the root without passing it, so the loop ends
+     * when an iterate no longer increases. It takes 5 iterations on average
+     * and up to about 40 next to the edge of the equatorial disc described
+     * below, where the closest point is the most sensitive to the position.
+     *
+     * In the equatorial plane (`z = 0`) the closest point is the equator
+     * when `A >= D`. Otherwise the point lies on the disc of radius `e^2 a`
+     * around the centre, where one point of each hemisphere of the ellipsoid
+     * is equally close: it has no unique geodetic latitude.
+     *
+     * @param x - ECEF X in metres.
+     * @param y - ECEF Y in metres.
+     * @param z - ECEF Z in metres.
+     * @param ww - `x^2 + y^2`, in square metres.
+     * @param target - Optional mutable output object. It is left untouched when the point is refused.
+     * @returns Geodetic latitude and longitude in radians, with height in metres.
+     * @throws RangeError When the point has no unique geodetic latitude.
+     */
+    private ecefToGeodeticRadiansByClosestPoint(
+        x: number,
+        y: number,
+        z: number,
+        ww: number,
+        target?: IGeodeticCoordinates,
+    ): IGeodeticCoordinates {
+        const w = Math.sqrt(ww);
+        const D = this.ellipsoid._aa - this.ellipsoid._bb;
+        const A = this.ellipsoid._a * w;
+        const B = this.ellipsoid._b * Math.abs(z);
+
+        let lat: number;
+        let alt: number;
+        if (B === 0) {
+            if (A < D) {
+                throw new RangeError(
+                    "The point has no unique geodetic latitude: it lies in the equatorial plane, too close to the polar axis.",
+                );
+            }
+            lat = Math.atan2(z, w);
+            alt = w - this.ellipsoid._a;
+        } else {
+            let s = Math.max(B, A - D);
+            let next = s;
+            do {
+                s = next;
+                const sd = s + D;
+                const p = A / sd;
+                const q = B / s;
+                const pp = p * p;
+                const qq = q * q;
+                const sum = pp + qq;
+                next = s + ((Math.sqrt(sum) - 1) * sum * s) / ((pp * s) / sd + qq);
+            } while (next > s);
+
+            // latitude in radians, from the normal of the ellipse at the closest point
+            const sd = s + D;
+            const dw = w / sd;
+            const dz = z / s;
+            lat = Math.atan2(dz * sd, w);
+
+            // altitude: negative inside the ellipsoid, where s < b^2
+            alt = (s - this.ellipsoid._bb) * Math.sqrt(dw * dw + dz * dz);
+        }
 
         // longitude in radians
         const lon = Math.atan2(y, x);
