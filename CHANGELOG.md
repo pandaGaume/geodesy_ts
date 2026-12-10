@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
 ### Added
 
 - `resolveCrs`, `crsTransform` and `utmZoneOfCrs` read the definition of a coordinate reference system (an EPSG code, the WKT of a `.prj`, a PROJ string) and convert between that system and WGS84 longitude and latitude. `CrsError` says why a definition is refused. No dependency is added, and nothing existing changes.
