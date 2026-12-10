@@ -202,6 +202,16 @@ const geodetic = quebec.projectedToGeodeticDegrees(projected.easting, projected.
 
 Every projection implements `IMapProjection`, so an application can resolve a coordinate reference system once, for example from an EPSG code or a `.prj` file, and convert through the interface without knowing the projection behind it.
 
+`crsTransform` does this from the text of a system: an EPSG code, the WKT of a `.prj`, or a PROJ string. It performs no datum transformation and throws a `CrsError` for a definition it cannot read.
+
+```ts
+import { crsTransform } from "@spacexr/geodesy";
+
+const sweref = crsTransform("EPSG:3006");
+const [longitude, latitude] = sweref.toLonLat(615000, 6762000);
+const [easting, northing] = sweref.fromLonLat(longitude, latitude);
+```
+
 ## Migration from SpaceXR Core
 
 The package preserves the useful concepts while making units and state explicit:
